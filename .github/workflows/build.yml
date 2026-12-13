@@ -140,6 +140,7 @@ jobs:
           import dev.nova.Category;
           import dev.nova.Module;
           import dev.nova.NovaClient;
+          import dev.nova.Setting;
           import net.minecraft.client.gui.GuiGraphicsExtractor;
           import net.minecraft.client.gui.screens.Screen;
           import net.minecraft.client.input.MouseButtonEvent;
@@ -151,8 +152,9 @@ jobs:
           public class ClickGui extends Screen {
               private static final int HEADER = 28;
               private static final int ROW = 25;
+              private static final int SROW = 24;
               private static final int GAP = 8;
-              private static final int TOP = 26;
+              private static final int TOP = 22;
 
               private static final int VIOLET = 0xFF8B5CF6;
               private static final int BLUE = 0xFF3B82F6;
@@ -161,7 +163,37 @@ jobs:
               private static final int OFF_TRACK = 0xFF2E2E3E;
               private static final int TEXT_OFF = 0xFF8E8EA6;
 
+              private static final int K_TOGGLE = 0;
+              private static final int K_EXPAND = 1;
+              private static final int K_SLIDER = 2;
+              private static final int K_FLAG = 3;
+
+              private static final class Hit {
+                  final int x, y, w, h, kind;
+                  final Module module;
+                  final Setting setting;
+
+                  Hit(int x, int y, int w, int h, int kind, Module module, Setting setting) {
+                      this.x = x;
+                      this.y = y;
+                      this.w = w;
+                      this.h = h;
+                      this.kind = kind;
+                      this.module = module;
+                      this.setting = setting;
+                  }
+
+                  boolean contains(double mx, double my) {
+                      return mx >= x && mx < x + w && my >= y && my < y + h;
+                  }
+              }
+
               private final long openedAt = System.currentTimeMillis();
+              private final List<Hit> hits = new ArrayList<>();
+              private Hit dragging;
+              private boolean panning;
+              private double scroll;
+              private double minScroll;
 
               public ClickGui() {
                   super(Component.literal("Nova"));
@@ -177,12 +209,21 @@ jobs:
 
               private int panelWidth(int count) {
                   int w = (this.width - 24 - (count - 1) * GAP) / count;
-                  return Math.max(84, Math.min(132, w));
+                  return Math.max(88, Math.min(136, w));
               }
 
               private int panelX(int index, int count, int w) {
                   int total = count * w + (count - 1) * GAP;
                   return (this.width - total) / 2 + index * (w + GAP);
+              }
+
+              private int panelHeight(List<Module> mods) {
+                  int h = HEADER + 6;
+                  for (Module m : mods) {
+                      h += ROW;
+                      if (m.expanded) h += m.settings.size() * SROW;
+                  }
+                  return h;
               }
 
               private static int lerp(int a, int b, float t) {
@@ -210,6 +251,13 @@ jobs:
                   }
               }
 
+              private static String format(Setting s) {
+                  if (s.step >= 1) return String.valueOf((int) Math.round(s.get()));
+                  double tenths = s.step * 10;
+                  boolean oneDecimal = Math.abs(tenths - Math.rint(tenths)) < 1.0E-9;
+                  return String.format(oneDecimal ? "%.1f" : "%.2f", s.get());
+              }
+
               @Override
               public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
                   super.extractRenderState(g, mouseX, mouseY, delta);
@@ -218,16 +266,22 @@ jobs:
                   float ease = 1f - (1f - open) * (1f - open);
 
                   g.fill(0, 0, this.width, this.height, alpha(0xB0080810, ease));
+                  hits.clear();
 
                   List<Category> cats = categories();
                   int pw = panelWidth(cats.size());
+
+                  int maxH = 0;
+                  for (Category c : cats) maxH = Math.max(maxH, panelHeight(NovaClient.MODULES.inCategory(c)));
+                  minScroll = Math.min(0, this.height - 22 - (TOP + maxH));
+                  scroll = Math.max(minScroll, Math.min(0, scroll));
 
                   for (int i = 0; i < cats.size(); i++) {
                       Category cat = cats.get(i);
                       List<Module> mods = NovaClient.MODULES.inCategory(cat);
                       int x = panelX(i, cats.size(), pw);
-                      int y = TOP + (int) ((1f - ease) * -14f);
-                      int h = HEADER + mods.size() * ROW + 4;
+                      int y = TOP + (int) scroll + (int) ((1f - ease) * -14f);
+                      int h = panelHeight(mods);
 
                       rounded(g, x - 3, y - 3, pw + 6, h + 6, alpha(0x30000000, ease));
                       rounded(g, x - 1, y - 1, pw + 2, h + 2, alpha(PANEL_BORDER, ease));
@@ -242,9 +296,10 @@ jobs:
                       String count = on + "/" + mods.size();
                       g.text(this.font, count, x + pw - 10 - this.font.width(count), y + 10, alpha(0xCCFFFFFF, ease), false);
 
+                      int cy = y + HEADER + 3;
                       for (int j = 0; j < mods.size(); j++) {
                           Module m = mods.get(j);
-                          int ry = y + HEADER + 3 + j * ROW;
+                          int ry = cy;
                           boolean hover = mouseX >= x && mouseX < x + pw && mouseY >= ry && mouseY < ry + ROW;
 
                           float target = m.isEnabled() ? 1f : 0f;
@@ -259,20 +314,69 @@ jobs:
                           int textColor = lerp(TEXT_OFF, 0xFFFFFFFF, m.anim);
                           g.text(this.font, m.name, x + 11, ry + 8, alpha(textColor, ease), true);
 
+                          boolean hasSettings = !m.settings.isEmpty();
+                          if (hasSettings) {
+                              g.text(this.font, m.expanded ? "v" : ">", x + pw - 45, ry + 8, alpha(0xFF6E6E88, ease), false);
+                          }
+
                           int tx = x + pw - 32;
                           int ty = ry + 7;
                           rounded(g, tx, ty, 24, 12, alpha(lerp(OFF_TRACK, VIOLET, m.anim), ease));
                           int kx = tx + 1 + (int) (m.anim * 12f);
                           rounded(g, kx, ty + 1, 10, 10, alpha(0xFFFFFFFF, ease));
 
-                          if (j < mods.size() - 1) {
-                              g.fill(x + 8, ry + ROW - 1, x + pw - 8, ry + ROW, alpha(0x14FFFFFF, ease));
+                          if (hasSettings) {
+                              hits.add(new Hit(x, ry, pw - 40, ROW, K_EXPAND, m, null));
+                              hits.add(new Hit(x + pw - 40, ry, 40, ROW, K_TOGGLE, m, null));
+                          } else {
+                              hits.add(new Hit(x, ry, pw, ROW, K_TOGGLE, m, null));
+                          }
+                          cy += ROW;
+
+                          if (m.expanded) {
+                              for (Setting st : m.settings) {
+                                  int sy = cy;
+                                  g.fill(x + 1, sy, x + pw - 1, sy + SROW, alpha(0x40000000, ease));
+                                  g.fill(x + 8, sy, x + 10, sy + SROW, alpha(0x30FFFFFF, ease));
+
+                                  if (st.toggle) {
+                                      g.text(this.font, st.name, x + 15, sy + 8, alpha(0xFFB8B8CC, ease), false);
+                                      int fx = x + pw - 30;
+                                      int fy = sy + 7;
+                                      rounded(g, fx, fy, 20, 10, alpha(lerp(OFF_TRACK, VIOLET, (float) st.get()), ease));
+                                      rounded(g, fx + 1 + (int) (st.get() * 10), fy + 1, 8, 8, alpha(0xFFFFFFFF, ease));
+                                      hits.add(new Hit(x, sy, pw, SROW, K_FLAG, m, st));
+                                  } else {
+                                      g.text(this.font, st.name, x + 15, sy + 4, alpha(0xFFB8B8CC, ease), false);
+                                      String value = format(st);
+                                      g.text(this.font, value, x + pw - 10 - this.font.width(value), sy + 4, alpha(0xFFC4B5FD, ease), false);
+
+                                      int trackX = x + 15;
+                                      int trackW = pw - 27;
+                                      int trackY = sy + 16;
+                                      rounded(g, trackX, trackY, trackW, 4, alpha(OFF_TRACK, ease));
+                                      float t = (float) ((st.get() - st.min) / (st.max - st.min));
+                                      int fill = (int) (trackW * t);
+                                      if (fill > 1) hGradient(g, trackX, trackY, fill, 4, alpha(VIOLET, ease), alpha(BLUE, ease));
+                                      rounded(g, trackX + fill - 3, trackY - 2, 6, 8, alpha(0xFFFFFFFF, ease));
+                                      hits.add(new Hit(trackX - 4, sy + 10, trackW + 8, SROW - 10, K_SLIDER, m, st));
+                                  }
+                                  cy += SROW;
+                              }
                           }
                       }
                   }
 
-                  String footer = "NOVA  \u2022  Right Shift to close";
-                  g.text(this.font, footer, (this.width - this.font.width(footer)) / 2, this.height - 16, alpha(0xFF6E6E88, ease), true);
+                  String footer = "NOVA  \u2022  tap a name for settings";
+                  g.text(this.font, footer, (this.width - this.font.width(footer)) / 2, this.height - 14, alpha(0xFF6E6E88, ease), true);
+              }
+
+              private void setFromMouse(Hit hit, double mx) {
+                  double trackX = hit.x + 4;
+                  double trackW = hit.w - 8;
+                  double t = Math.max(0, Math.min(1, (mx - trackX) / trackW));
+                  Setting st = hit.setting;
+                  st.set(st.min + t * (st.max - st.min));
               }
 
               @Override
@@ -280,21 +384,129 @@ jobs:
                   if (event.button() == 0) {
                       double mx = event.x();
                       double my = event.y();
-                      List<Category> cats = categories();
-                      int pw = panelWidth(cats.size());
-                      for (int i = 0; i < cats.size(); i++) {
-                          List<Module> mods = NovaClient.MODULES.inCategory(cats.get(i));
-                          int x = panelX(i, cats.size(), pw);
-                          for (int j = 0; j < mods.size(); j++) {
-                              int ry = TOP + HEADER + 3 + j * ROW;
-                              if (mx >= x && mx < x + pw && my >= ry && my < ry + ROW) {
-                                  mods.get(j).toggle(this.minecraft);
-                                  return true;
+                      for (Hit h : hits) {
+                          if (!h.contains(mx, my)) continue;
+                          switch (h.kind) {
+                              case K_TOGGLE -> h.module.toggle(this.minecraft);
+                              case K_EXPAND -> {
+                                  boolean open = !h.module.expanded;
+                                  for (Module m : NovaClient.MODULES.modules) m.expanded = false;
+                                  h.module.expanded = open;
                               }
+                              case K_SLIDER -> {
+                                  dragging = h;
+                                  setFromMouse(h, mx);
+                              }
+                              case K_FLAG -> h.setting.flip();
+                              default -> {}
                           }
+                          return true;
                       }
+                      panning = true;
+                      return true;
                   }
                   return super.mouseClicked(event, doubleClick);
+              }
+
+              @Override
+              public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+                  if (dragging != null) {
+                      setFromMouse(dragging, event.x());
+                      return true;
+                  }
+                  if (panning) {
+                      scroll = Math.max(minScroll, Math.min(0, scroll + dragY));
+                      return true;
+                  }
+                  return super.mouseDragged(event, dragX, dragY);
+              }
+
+              @Override
+              public boolean mouseReleased(MouseButtonEvent event) {
+                  dragging = null;
+                  panning = false;
+                  return super.mouseReleased(event);
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/Setting.java <<'EOF'
+          package dev.nova;
+
+          public class Setting {
+              public final String name;
+              public final double min;
+              public final double max;
+              public final double step;
+              public final boolean toggle;
+              private double value;
+
+              private Setting(String name, double min, double max, double step, boolean toggle, double def) {
+                  this.name = name;
+                  this.min = min;
+                  this.max = max;
+                  this.step = step;
+                  this.toggle = toggle;
+                  this.value = def;
+              }
+
+              public static Setting number(String name, double min, double max, double step, double def) {
+                  return new Setting(name, min, max, step, false, def);
+              }
+
+              public static Setting toggle(String name, boolean def) {
+                  return new Setting(name, 0, 1, 1, true, def ? 1 : 0);
+              }
+
+              public double get() {
+                  return value;
+              }
+
+              public boolean on() {
+                  return value >= 0.5;
+              }
+
+              public void flip() {
+                  value = on() ? 0 : 1;
+              }
+
+              public void set(double v) {
+                  if (toggle) {
+                      value = v >= 0.5 ? 1 : 0;
+                      return;
+                  }
+                  double snapped = min + Math.round((v - min) / step) * step;
+                  value = Math.max(min, Math.min(max, snapped));
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/Combat.java <<'EOF'
+          package dev.nova;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.entity.Entity;
+
+          public final class Combat {
+              private Combat() {}
+
+              public static void attack(Minecraft mc, Entity target) {
+                  mc.gameMode.attack(mc.player, target);
+                  mc.player.swing(InteractionHand.MAIN_HAND);
+              }
+
+              public static void face(Minecraft mc, Entity target) {
+                  double dx = target.getX() - mc.player.getX();
+                  double dy = target.getEyeY() - mc.player.getEyeY();
+                  double dz = target.getZ() - mc.player.getZ();
+                  double horizontal = Math.sqrt(dx * dx + dz * dz);
+                  mc.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+                  mc.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, horizontal)));
+              }
+
+              public static int interval(double attacksPerSecond) {
+                  return Math.max(1, (int) Math.round(20.0 / attacksPerSecond));
               }
           }
           EOF
@@ -304,15 +516,32 @@ jobs:
 
           import net.minecraft.client.Minecraft;
 
+          import java.util.ArrayList;
+          import java.util.List;
+
           public abstract class Module {
               public final String name;
               public final Category category;
+              public final List<Setting> settings = new ArrayList<>();
               public float anim;
+              public boolean expanded;
               private boolean enabled;
 
               protected Module(String name, Category category) {
                   this.name = name;
                   this.category = category;
+              }
+
+              protected Setting addNumber(String name, double min, double max, double step, double def) {
+                  Setting s = Setting.number(name, min, max, step, def);
+                  settings.add(s);
+                  return s;
+              }
+
+              protected Setting addToggle(String name, boolean def) {
+                  Setting s = Setting.toggle(name, def);
+                  settings.add(s);
+                  return s;
               }
 
               public boolean isEnabled() {
@@ -337,6 +566,8 @@ jobs:
           import dev.nova.gui.ClickGui;
           import dev.nova.modules.Fly;
           import dev.nova.modules.Fullbright;
+          import dev.nova.modules.KillAura;
+          import dev.nova.modules.NoClip;
           import dev.nova.modules.Sprint;
           import dev.nova.modules.TpAura;
           import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -350,7 +581,7 @@ jobs:
           import java.util.List;
 
           public class ModuleManager {
-              public final List<Module> modules = List.of(new Sprint(), new Fly(), new TpAura(), new Fullbright());
+              public final List<Module> modules = List.of(new Sprint(), new Fly(), new NoClip(), new TpAura(), new KillAura(), new Fullbright());
               private KeyMapping openGui;
 
               public List<Module> inCategory(Category c) {
@@ -435,65 +666,176 @@ jobs:
           package dev.nova.modules;
 
           import dev.nova.Category;
+          import dev.nova.Combat;
           import dev.nova.Module;
+          import dev.nova.Setting;
           import net.minecraft.client.Minecraft;
-          import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
-          import net.minecraft.world.InteractionHand;
           import net.minecraft.world.entity.player.Player;
           import net.minecraft.world.phys.Vec3;
 
           public class TpAura extends Module {
-              private static final double RANGE = 30.0;
-              private static final double REACH = 3.0;
+              private final Setting range = addNumber("Range", 3, 60, 1, 20);
+              private final Setting speed = addNumber("Move speed", 0.5, 30, 0.5, 4);
+              private final Setting attackSpeed = addNumber("Attack speed", 1, 20, 1, 6);
+              private final Setting distance = addNumber("Stand distance", 1, 3, 0.25, 2.5);
+              private final Setting cooldown = addToggle("Wait cooldown", true);
+              private final Setting rotate = addToggle("Rotate", true);
+              private int ticks;
 
               public TpAura() {
                   super("TpAura", Category.COMBAT);
               }
 
               @Override
+              public void onEnable(Minecraft mc) {
+                  ticks = 100;
+              }
+
+              @Override
               public void onTick(Minecraft mc) {
                   if (mc.level == null || mc.gameMode == null) return;
+                  ticks++;
 
                   Player target = null;
-                  double best = RANGE;
+                  double best = range.get();
                   for (Player p : mc.level.players()) {
                       if (p == mc.player || !p.isAlive() || p.isSpectator()) continue;
                       double d = mc.player.distanceTo(p);
-                      if (d < best) {
+                      if (d <= best) {
                           best = d;
                           target = p;
                       }
                   }
                   if (target == null) return;
 
-                  if (best > REACH - 0.5) {
-                      Vec3 away = mc.player.position().subtract(target.position());
-                      Vec3 flat = new Vec3(away.x, 0, away.z);
-                      if (flat.lengthSqr() < 1.0E-4) flat = new Vec3(1, 0, 0);
-                      flat = flat.normalize().scale(2.0);
-                      mc.player.setPos(target.getX() + flat.x, target.getY(), target.getZ() + flat.z);
+                  double stand = distance.get();
+                  if (best > stand + 0.25) {
+                      Vec3 toTarget = target.position().subtract(mc.player.position());
+                      double step = Math.min(speed.get(), best - stand);
+                      if (step > 0.01) {
+                          Vec3 next = mc.player.position().add(toTarget.normalize().scale(step));
+                          mc.player.setPos(next.x, next.y, next.z);
+                      }
                   }
 
-                  double dx = target.getX() - mc.player.getX();
-                  double dy = target.getEyeY() - mc.player.getEyeY();
-                  double dz = target.getZ() - mc.player.getZ();
-                  double horizontal = Math.sqrt(dx * dx + dz * dz);
-                  mc.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
-                  mc.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, horizontal)));
+                  if (rotate.on()) Combat.face(mc, target);
 
-                  if (mc.player.getAttackStrengthScale(0.5f) >= 1.0f) {
-                      critical(mc);
-                      mc.gameMode.attack(mc.player, target);
-                      mc.player.swing(InteractionHand.MAIN_HAND);
+                  boolean ready = ticks >= Combat.interval(attackSpeed.get())
+                      && (!cooldown.on() || mc.player.getAttackStrengthScale(0.5f) >= 1.0f);
+                  if (ready && mc.player.distanceTo(target) <= 3.0) {
+                      Combat.attack(mc, target);
+                      ticks = 0;
                   }
               }
+          }
+          EOF
 
-              private void critical(Minecraft mc) {
-                  double x = mc.player.getX();
-                  double y = mc.player.getY();
-                  double z = mc.player.getZ();
-                  mc.player.connection.send(new ServerboundMovePlayerPacket.Pos(x, y + 0.0625, z, false, false));
-                  mc.player.connection.send(new ServerboundMovePlayerPacket.Pos(x, y, z, false, false));
+          cat > src/main/java/dev/nova/modules/KillAura.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Category;
+          import dev.nova.Combat;
+          import dev.nova.Module;
+          import dev.nova.Setting;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.world.entity.Entity;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.monster.Enemy;
+          import net.minecraft.world.entity.player.Player;
+
+          public class KillAura extends Module {
+              private final Setting range = addNumber("Range", 1, 6, 0.25, 3.5);
+              private final Setting attackSpeed = addNumber("Attack speed", 1, 20, 1, 8);
+              private final Setting cooldown = addToggle("Wait cooldown", true);
+              private final Setting players = addToggle("Players", true);
+              private final Setting mobs = addToggle("Mobs", true);
+              private final Setting rotate = addToggle("Rotate", true);
+              private int ticks;
+
+              public KillAura() {
+                  super("KillAura", Category.COMBAT);
+              }
+
+              @Override
+              public void onEnable(Minecraft mc) {
+                  ticks = 100;
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  if (mc.level == null || mc.gameMode == null) return;
+                  ticks++;
+
+                  double r = range.get();
+                  Entity best = null;
+                  double bestDist = Double.MAX_VALUE;
+                  for (Entity e : mc.level.getEntities(mc.player, mc.player.getBoundingBox().inflate(r))) {
+                      if (!(e instanceof LivingEntity) || !e.isAlive() || e == mc.player) continue;
+                      boolean isPlayer = e instanceof Player p && !p.isSpectator();
+                      boolean isMob = e instanceof Enemy;
+                      if (!((isPlayer && players.on()) || (isMob && mobs.on()))) continue;
+                      double d = mc.player.distanceTo(e);
+                      if (d <= r && d < bestDist) {
+                          bestDist = d;
+                          best = e;
+                      }
+                  }
+                  if (best == null) return;
+
+                  if (rotate.on()) Combat.face(mc, best);
+
+                  boolean ready = ticks >= Combat.interval(attackSpeed.get())
+                      && (!cooldown.on() || mc.player.getAttackStrengthScale(0.5f) >= 1.0f);
+                  if (ready) {
+                      Combat.attack(mc, best);
+                      ticks = 0;
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/modules/NoClip.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Category;
+          import dev.nova.Module;
+          import dev.nova.Setting;
+          import net.minecraft.client.Minecraft;
+
+          public class NoClip extends Module {
+              private final Setting horizontal = addNumber("Horizontal speed", 0.05, 2.0, 0.05, 0.5);
+              private final Setting vertical = addNumber("Vertical speed", 0.05, 2.0, 0.05, 0.4);
+
+              public NoClip() {
+                  super("NoClip", Category.MOVEMENT);
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  var p = mc.player;
+                  double forward = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
+                  double strafe = (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
+                  double yaw = Math.toRadians(p.getYRot());
+
+                  double dx = -Math.sin(yaw) * forward + Math.cos(yaw) * strafe;
+                  double dz = Math.cos(yaw) * forward + Math.sin(yaw) * strafe;
+                  double len = Math.sqrt(dx * dx + dz * dz);
+                  if (len > 1.0E-6) {
+                      dx /= len;
+                      dz /= len;
+                  }
+                  dx *= horizontal.get();
+                  dz *= horizontal.get();
+                  double dy = ((mc.options.keyJump.isDown() ? 1 : 0) - (mc.options.keyShift.isDown() ? 1 : 0)) * vertical.get();
+
+                  p.setNoGravity(true);
+                  p.setDeltaMovement(0, 0, 0);
+                  p.setPos(p.getX() + dx, p.getY() + dy, p.getZ() + dz);
+              }
+
+              @Override
+              public void onDisable(Minecraft mc) {
+                  if (mc.player != null) mc.player.setNoGravity(false);
               }
           }
           EOF
