@@ -1,0 +1,278 @@
+name: Build Nova
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+
+      - name: Generate project files
+        run: |
+          mkdir -p nova/src/main/java/dev/nova/modules nova/src/main/resources
+          cd nova
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+          minecraft_version=26.2
+          loader_version=0.20.1
+          loom_version=1.19-SNAPSHOT
+          fabric_api_version=0.161.0+26.2
+          mod_version=0.1.0
+          EOF
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'nova'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'net.fabricmc.fabric-loom' version "${loom_version}"
+          }
+
+          version = project.mod_version
+          group = 'dev.nova'
+
+          base {
+              archivesName = 'nova'
+          }
+
+          repositories {
+              mavenCentral()
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 25
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_25
+              targetCompatibility = JavaVersion.VERSION_25
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "nova",
+            "version": "${version}",
+            "name": "Nova",
+            "description": "Nova client",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["dev.nova.NovaClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.19.0",
+              "minecraft": "~26.2",
+              "java": ">=25",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/NovaClient.java <<'EOF'
+          package dev.nova;
+
+          import net.fabricmc.api.ClientModInitializer;
+
+          public class NovaClient implements ClientModInitializer {
+              public static final ModuleManager MODULES = new ModuleManager();
+
+              @Override
+              public void onInitializeClient() {
+                  MODULES.init();
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/Module.java <<'EOF'
+          package dev.nova;
+
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+
+          public abstract class Module {
+              public final String name;
+              public final int defaultKey;
+              public KeyMapping key;
+              private boolean enabled;
+
+              protected Module(String name, int defaultKey) {
+                  this.name = name;
+                  this.defaultKey = defaultKey;
+              }
+
+              public boolean isEnabled() {
+                  return enabled;
+              }
+
+              public void toggle(Minecraft mc) {
+                  enabled = !enabled;
+                  if (enabled) onEnable(mc); else onDisable(mc);
+              }
+
+              public void onEnable(Minecraft mc) {}
+              public void onDisable(Minecraft mc) {}
+              public void onTick(Minecraft mc) {}
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/ModuleManager.java <<'EOF'
+          package dev.nova;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import dev.nova.modules.Fly;
+          import dev.nova.modules.Fullbright;
+          import dev.nova.modules.Sprint;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.Identifier;
+
+          import java.util.List;
+
+          public class ModuleManager {
+              public final List<Module> modules = List.of(new Sprint(), new Fly(), new Fullbright());
+
+              public void init() {
+                  KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("nova", "main"));
+                  for (Module m : modules) {
+                      m.key = KeyMappingHelper.registerKeyMapping(
+                          new KeyMapping("key.nova." + m.name.toLowerCase(), InputConstants.Type.KEYSYM, m.defaultKey, category));
+                  }
+                  ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+              }
+
+              private void tick(Minecraft mc) {
+                  if (mc.player == null) return;
+                  for (Module m : modules) {
+                      while (m.key.consumeClick()) {
+                          m.toggle(mc);
+                          mc.player.displayClientMessage(
+                              Component.literal(m.name + (m.isEnabled() ? " ON" : " OFF")), true);
+                      }
+                      if (m.isEnabled()) m.onTick(mc);
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/modules/Sprint.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Module;
+          import net.minecraft.client.Minecraft;
+          import org.lwjgl.glfw.GLFW;
+
+          public class Sprint extends Module {
+              public Sprint() {
+                  super("Sprint", GLFW.GLFW_KEY_G);
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  if (mc.options.keyUp.isDown()) {
+                      mc.player.setSprinting(true);
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/modules/Fly.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Module;
+          import net.minecraft.client.Minecraft;
+          import org.lwjgl.glfw.GLFW;
+
+          public class Fly extends Module {
+              public Fly() {
+                  super("Fly", GLFW.GLFW_KEY_H);
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  mc.player.getAbilities().mayfly = true;
+              }
+
+              @Override
+              public void onDisable(Minecraft mc) {
+                  if (!mc.player.isCreative() && !mc.player.isSpectator()) {
+                      mc.player.getAbilities().mayfly = false;
+                      mc.player.getAbilities().flying = false;
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/modules/Fullbright.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Module;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.world.effect.MobEffectInstance;
+          import net.minecraft.world.effect.MobEffects;
+          import org.lwjgl.glfw.GLFW;
+
+          public class Fullbright extends Module {
+              public Fullbright() {
+                  super("Fullbright", GLFW.GLFW_KEY_J);
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 400, 0, false, false));
+              }
+
+              @Override
+              public void onDisable(Minecraft mc) {
+                  mc.player.removeEffect(MobEffects.NIGHT_VISION);
+              }
+          }
+          EOF
+
+      - name: Build
+        working-directory: nova
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nova-jar
+          path: |
+            nova/build/libs/*.jar
+            !nova/build/libs/*-sources.jar
