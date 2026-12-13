@@ -183,7 +183,7 @@ jobs:
                   for (Module m : modules) {
                       while (m.key.consumeClick()) {
                           m.toggle(mc);
-                          mc.gui.setOverlayMessage(
+                          mc.gui.hud.setOverlayMessage(
                               Component.literal(m.name + (m.isEnabled() ? " ON" : " OFF")), false);
                       }
                       if (m.isEnabled()) m.onTick(mc);
