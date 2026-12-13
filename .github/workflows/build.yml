@@ -20,14 +20,18 @@ jobs:
         with:
           gradle-version: current
 
-      - name: Generate project files
+      - name: Unpack source
         run: |
+          zip=$(find "$GITHUB_WORKSPACE" -type f -name 'nova-src*.zip' -not -path '*/.git/*' | sort | tail -n 1)
+          if [ -z "$zip" ]; then
+            echo "nova-src.zip not found. Files in the repository:"
+            find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' | head -50
+            exit 1
+          fi
+          echo "Using $zip"
           mkdir -p nova
-          cd nova
-          parts=$(find "$GITHUB_WORKSPACE" -name 'nova-part*.sh' | sort)
-          echo "$parts"
-          [ -n "$parts" ] || { echo "No nova-part files found"; exit 1; }
-          for f in $parts; do bash "$f"; done
+          unzip -o "$zip" -d nova
+          ls -R nova | head -60
 
       - name: Build
         working-directory: nova
