@@ -123,6 +123,7 @@ jobs:
 
           public enum Category {
               MOVEMENT("Movement"),
+              COMBAT("Combat"),
               RENDER("Render");
 
               public final String label;
@@ -148,15 +149,19 @@ jobs:
           import java.util.List;
 
           public class ClickGui extends Screen {
-              private static final int W = 120;
-              private static final int HEADER = 24;
-              private static final int ROW = 22;
-              private static final int GAP = 10;
-              private static final int TOP = 30;
+              private static final int HEADER = 28;
+              private static final int ROW = 25;
+              private static final int GAP = 8;
+              private static final int TOP = 26;
 
-              private static final int ACCENT = 0xFF7C5CFF;
-              private static final int PANEL = 0xF0141418;
-              private static final int OFF_TRACK = 0xFF3A3A44;
+              private static final int VIOLET = 0xFF8B5CF6;
+              private static final int BLUE = 0xFF3B82F6;
+              private static final int PANEL_BG = 0xFF101018;
+              private static final int PANEL_BORDER = 0xFF2A2A3C;
+              private static final int OFF_TRACK = 0xFF2E2E3E;
+              private static final int TEXT_OFF = 0xFF8E8EA6;
+
+              private final long openedAt = System.currentTimeMillis();
 
               public ClickGui() {
                   super(Component.literal("Nova"));
@@ -170,46 +175,104 @@ jobs:
                   return out;
               }
 
-              private int panelX(int index, int count) {
-                  int total = count * W + (count - 1) * GAP;
-                  return (this.width - total) / 2 + index * (W + GAP);
+              private int panelWidth(int count) {
+                  int w = (this.width - 24 - (count - 1) * GAP) / count;
+                  return Math.max(84, Math.min(132, w));
+              }
+
+              private int panelX(int index, int count, int w) {
+                  int total = count * w + (count - 1) * GAP;
+                  return (this.width - total) / 2 + index * (w + GAP);
+              }
+
+              private static int lerp(int a, int b, float t) {
+                  t = Math.max(0f, Math.min(1f, t));
+                  int aa = (int) ((a >>> 24) + ((b >>> 24) - (a >>> 24)) * t);
+                  int ar = (int) (((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t);
+                  int ag = (int) (((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * t);
+                  int ab = (int) ((a & 255) + ((b & 255) - (a & 255)) * t);
+                  return (aa << 24) | (ar << 16) | (ag << 8) | ab;
+              }
+
+              private static int alpha(int color, float f) {
+                  int a = (int) ((color >>> 24) * Math.max(0f, Math.min(1f, f)));
+                  return (a << 24) | (color & 0xFFFFFF);
+              }
+
+              private static void rounded(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
+                  g.fill(x + 1, y, x + w - 1, y + h, color);
+                  g.fill(x, y + 1, x + w, y + h - 1, color);
+              }
+
+              private static void hGradient(GuiGraphicsExtractor g, int x, int y, int w, int h, int c1, int c2) {
+                  for (int i = 0; i < w; i++) {
+                      g.fill(x + i, y, x + i + 1, y + h, lerp(c1, c2, i / (float) w));
+                  }
               }
 
               @Override
               public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
                   super.extractRenderState(g, mouseX, mouseY, delta);
-                  g.fill(0, 0, this.width, this.height, 0x80000000);
+
+                  float open = Math.min(1f, (System.currentTimeMillis() - openedAt) / 220f);
+                  float ease = 1f - (1f - open) * (1f - open);
+
+                  g.fill(0, 0, this.width, this.height, alpha(0xB0080810, ease));
 
                   List<Category> cats = categories();
+                  int pw = panelWidth(cats.size());
+
                   for (int i = 0; i < cats.size(); i++) {
                       Category cat = cats.get(i);
                       List<Module> mods = NovaClient.MODULES.inCategory(cat);
-                      int x = panelX(i, cats.size());
-                      int y = TOP;
-                      int h = HEADER + mods.size() * ROW;
+                      int x = panelX(i, cats.size(), pw);
+                      int y = TOP + (int) ((1f - ease) * -14f);
+                      int h = HEADER + mods.size() * ROW + 4;
 
-                      g.fill(x - 1, y - 1, x + W + 1, y + h + 1, 0xFF000000);
-                      g.fill(x, y, x + W, y + HEADER, ACCENT);
-                      g.text(this.font, cat.label, x + 8, y + 8, 0xFFFFFFFF, true);
-                      g.fill(x, y + HEADER, x + W, y + h, PANEL);
+                      rounded(g, x - 3, y - 3, pw + 6, h + 6, alpha(0x30000000, ease));
+                      rounded(g, x - 1, y - 1, pw + 2, h + 2, alpha(PANEL_BORDER, ease));
+                      rounded(g, x, y, pw, h, alpha(PANEL_BG, ease));
+
+                      hGradient(g, x + 1, y + 1, pw - 2, HEADER - 1, alpha(VIOLET, ease), alpha(BLUE, ease));
+                      g.fill(x + 1, y + HEADER, x + pw - 1, y + HEADER + 1, alpha(0x40FFFFFF, ease));
+                      g.text(this.font, cat.label.toUpperCase(), x + 10, y + 10, alpha(0xFFFFFFFF, ease), true);
+
+                      int on = 0;
+                      for (Module m : mods) if (m.isEnabled()) on++;
+                      String count = on + "/" + mods.size();
+                      g.text(this.font, count, x + pw - 10 - this.font.width(count), y + 10, alpha(0xCCFFFFFF, ease), false);
 
                       for (int j = 0; j < mods.size(); j++) {
                           Module m = mods.get(j);
-                          int ry = y + HEADER + j * ROW;
-                          boolean hover = mouseX >= x && mouseX < x + W && mouseY >= ry && mouseY < ry + ROW;
-                          if (hover) g.fill(x, ry, x + W, ry + ROW, 0x30FFFFFF);
-                          if (m.isEnabled()) g.fill(x, ry, x + 2, ry + ROW, ACCENT);
+                          int ry = y + HEADER + 3 + j * ROW;
+                          boolean hover = mouseX >= x && mouseX < x + pw && mouseY >= ry && mouseY < ry + ROW;
 
-                          int textColor = m.isEnabled() ? 0xFFFFFFFF : 0xFFAAAAAA;
-                          g.text(this.font, m.name, x + 8, ry + 7, textColor, true);
+                          float target = m.isEnabled() ? 1f : 0f;
+                          m.anim += (target - m.anim) * 0.22f;
 
-                          int tx = x + W - 30;
-                          int ty = ry + 6;
-                          g.fill(tx, ty, tx + 22, ty + 10, m.isEnabled() ? ACCENT : OFF_TRACK);
-                          int kx = m.isEnabled() ? tx + 13 : tx + 1;
-                          g.fill(kx, ty + 1, kx + 8, ty + 9, 0xFFFFFFFF);
+                          if (m.anim > 0.01f) {
+                              hGradient(g, x + 1, ry, pw - 2, ROW, alpha(VIOLET, 0.20f * m.anim * ease), alpha(BLUE, 0.08f * m.anim * ease));
+                              g.fill(x + 1, ry + 3, x + 3, ry + ROW - 3, alpha(lerp(VIOLET, BLUE, 0.5f), m.anim * ease));
+                          }
+                          if (hover) g.fill(x + 1, ry, x + pw - 1, ry + ROW, alpha(0x1CFFFFFF, ease));
+
+                          int textColor = lerp(TEXT_OFF, 0xFFFFFFFF, m.anim);
+                          g.text(this.font, m.name, x + 11, ry + 8, alpha(textColor, ease), true);
+
+                          int tx = x + pw - 32;
+                          int ty = ry + 7;
+                          rounded(g, tx, ty, 24, 12, alpha(lerp(OFF_TRACK, VIOLET, m.anim), ease));
+                          int kx = tx + 1 + (int) (m.anim * 12f);
+                          rounded(g, kx, ty + 1, 10, 10, alpha(0xFFFFFFFF, ease));
+
+                          if (j < mods.size() - 1) {
+                              g.fill(x + 8, ry + ROW - 1, x + pw - 8, ry + ROW, alpha(0x14FFFFFF, ease));
+                          }
                       }
                   }
+
+                  String footer = "NOVA  \u2022  Right Shift to close";
+                  g.text(this.font, footer, (this.width - this.font.width(footer)) / 2, this.height - 16, alpha(0xFF6E6E88, ease), true);
               }
 
               @Override
@@ -218,12 +281,13 @@ jobs:
                       double mx = event.x();
                       double my = event.y();
                       List<Category> cats = categories();
+                      int pw = panelWidth(cats.size());
                       for (int i = 0; i < cats.size(); i++) {
                           List<Module> mods = NovaClient.MODULES.inCategory(cats.get(i));
-                          int x = panelX(i, cats.size());
+                          int x = panelX(i, cats.size(), pw);
                           for (int j = 0; j < mods.size(); j++) {
-                              int ry = TOP + HEADER + j * ROW;
-                              if (mx >= x && mx < x + W && my >= ry && my < ry + ROW) {
+                              int ry = TOP + HEADER + 3 + j * ROW;
+                              if (mx >= x && mx < x + pw && my >= ry && my < ry + ROW) {
                                   mods.get(j).toggle(this.minecraft);
                                   return true;
                               }
@@ -243,6 +307,7 @@ jobs:
           public abstract class Module {
               public final String name;
               public final Category category;
+              public float anim;
               private boolean enabled;
 
               protected Module(String name, Category category) {
@@ -273,6 +338,7 @@ jobs:
           import dev.nova.modules.Fly;
           import dev.nova.modules.Fullbright;
           import dev.nova.modules.Sprint;
+          import dev.nova.modules.TpAura;
           import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
           import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
           import net.minecraft.client.KeyMapping;
@@ -284,7 +350,7 @@ jobs:
           import java.util.List;
 
           public class ModuleManager {
-              public final List<Module> modules = List.of(new Sprint(), new Fly(), new Fullbright());
+              public final List<Module> modules = List.of(new Sprint(), new Fly(), new TpAura(), new Fullbright());
               private KeyMapping openGui;
 
               public List<Module> inCategory(Category c) {
@@ -361,6 +427,73 @@ jobs:
                       mc.player.getAbilities().mayfly = false;
                       mc.player.getAbilities().flying = false;
                   }
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/modules/TpAura.java <<'EOF'
+          package dev.nova.modules;
+
+          import dev.nova.Category;
+          import dev.nova.Module;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.phys.Vec3;
+
+          public class TpAura extends Module {
+              private static final double RANGE = 30.0;
+              private static final double REACH = 3.0;
+
+              public TpAura() {
+                  super("TpAura", Category.COMBAT);
+              }
+
+              @Override
+              public void onTick(Minecraft mc) {
+                  if (mc.level == null || mc.gameMode == null) return;
+
+                  Player target = null;
+                  double best = RANGE;
+                  for (Player p : mc.level.players()) {
+                      if (p == mc.player || !p.isAlive() || p.isSpectator()) continue;
+                      double d = mc.player.distanceTo(p);
+                      if (d < best) {
+                          best = d;
+                          target = p;
+                      }
+                  }
+                  if (target == null) return;
+
+                  if (best > REACH - 0.5) {
+                      Vec3 away = mc.player.position().subtract(target.position());
+                      Vec3 flat = new Vec3(away.x, 0, away.z);
+                      if (flat.lengthSqr() < 1.0E-4) flat = new Vec3(1, 0, 0);
+                      flat = flat.normalize().scale(2.0);
+                      mc.player.setPos(target.getX() + flat.x, target.getY(), target.getZ() + flat.z);
+                  }
+
+                  double dx = target.getX() - mc.player.getX();
+                  double dy = target.getEyeY() - mc.player.getEyeY();
+                  double dz = target.getZ() - mc.player.getZ();
+                  double horizontal = Math.sqrt(dx * dx + dz * dz);
+                  mc.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+                  mc.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, horizontal)));
+
+                  if (mc.player.getAttackStrengthScale(0.5f) >= 1.0f) {
+                      critical(mc);
+                      mc.gameMode.attack(mc.player, target);
+                      mc.player.swing(InteractionHand.MAIN_HAND);
+                  }
+              }
+
+              private void critical(Minecraft mc) {
+                  double x = mc.player.getX();
+                  double y = mc.player.getY();
+                  double z = mc.player.getZ();
+                  mc.player.connection.send(new ServerboundMovePlayerPacket.Pos(x, y + 0.0625, z, false, false));
+                  mc.player.connection.send(new ServerboundMovePlayerPacket.Pos(x, y, z, false, false));
               }
           }
           EOF
