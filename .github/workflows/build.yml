@@ -20,7 +20,7 @@ jobs:
 
       - name: Generate project files
         run: |
-          mkdir -p nova/src/main/java/dev/nova/modules nova/src/main/resources
+          mkdir -p nova/src/main/java/dev/nova/modules nova/src/main/java/dev/nova/gui nova/src/main/resources
           cd nova
 
           cat > gradle.properties <<'EOF'
@@ -118,21 +118,136 @@ jobs:
           }
           EOF
 
+          cat > src/main/java/dev/nova/Category.java <<'EOF'
+          package dev.nova;
+
+          public enum Category {
+              MOVEMENT("Movement"),
+              RENDER("Render");
+
+              public final String label;
+
+              Category(String label) {
+                  this.label = label;
+              }
+          }
+          EOF
+
+          cat > src/main/java/dev/nova/gui/ClickGui.java <<'EOF'
+          package dev.nova.gui;
+
+          import dev.nova.Category;
+          import dev.nova.Module;
+          import dev.nova.NovaClient;
+          import net.minecraft.client.gui.GuiGraphicsExtractor;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.client.input.MouseButtonEvent;
+          import net.minecraft.network.chat.Component;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class ClickGui extends Screen {
+              private static final int W = 120;
+              private static final int HEADER = 24;
+              private static final int ROW = 22;
+              private static final int GAP = 10;
+              private static final int TOP = 30;
+
+              private static final int ACCENT = 0xFF7C5CFF;
+              private static final int PANEL = 0xF0141418;
+              private static final int OFF_TRACK = 0xFF3A3A44;
+
+              public ClickGui() {
+                  super(Component.literal("Nova"));
+              }
+
+              private List<Category> categories() {
+                  List<Category> out = new ArrayList<>();
+                  for (Category c : Category.values()) {
+                      if (!NovaClient.MODULES.inCategory(c).isEmpty()) out.add(c);
+                  }
+                  return out;
+              }
+
+              private int panelX(int index, int count) {
+                  int total = count * W + (count - 1) * GAP;
+                  return (this.width - total) / 2 + index * (W + GAP);
+              }
+
+              @Override
+              public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+                  super.extractRenderState(g, mouseX, mouseY, delta);
+                  g.fill(0, 0, this.width, this.height, 0x80000000);
+
+                  List<Category> cats = categories();
+                  for (int i = 0; i < cats.size(); i++) {
+                      Category cat = cats.get(i);
+                      List<Module> mods = NovaClient.MODULES.inCategory(cat);
+                      int x = panelX(i, cats.size());
+                      int y = TOP;
+                      int h = HEADER + mods.size() * ROW;
+
+                      g.fill(x - 1, y - 1, x + W + 1, y + h + 1, 0xFF000000);
+                      g.fill(x, y, x + W, y + HEADER, ACCENT);
+                      g.text(this.font, cat.label, x + 8, y + 8, 0xFFFFFFFF, true);
+                      g.fill(x, y + HEADER, x + W, y + h, PANEL);
+
+                      for (int j = 0; j < mods.size(); j++) {
+                          Module m = mods.get(j);
+                          int ry = y + HEADER + j * ROW;
+                          boolean hover = mouseX >= x && mouseX < x + W && mouseY >= ry && mouseY < ry + ROW;
+                          if (hover) g.fill(x, ry, x + W, ry + ROW, 0x30FFFFFF);
+                          if (m.isEnabled()) g.fill(x, ry, x + 2, ry + ROW, ACCENT);
+
+                          int textColor = m.isEnabled() ? 0xFFFFFFFF : 0xFFAAAAAA;
+                          g.text(this.font, m.name, x + 8, ry + 7, textColor, true);
+
+                          int tx = x + W - 30;
+                          int ty = ry + 6;
+                          g.fill(tx, ty, tx + 22, ty + 10, m.isEnabled() ? ACCENT : OFF_TRACK);
+                          int kx = m.isEnabled() ? tx + 13 : tx + 1;
+                          g.fill(kx, ty + 1, kx + 8, ty + 9, 0xFFFFFFFF);
+                      }
+                  }
+              }
+
+              @Override
+              public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+                  if (event.button() == 0) {
+                      double mx = event.x();
+                      double my = event.y();
+                      List<Category> cats = categories();
+                      for (int i = 0; i < cats.size(); i++) {
+                          List<Module> mods = NovaClient.MODULES.inCategory(cats.get(i));
+                          int x = panelX(i, cats.size());
+                          for (int j = 0; j < mods.size(); j++) {
+                              int ry = TOP + HEADER + j * ROW;
+                              if (mx >= x && mx < x + W && my >= ry && my < ry + ROW) {
+                                  mods.get(j).toggle(this.minecraft);
+                                  return true;
+                              }
+                          }
+                      }
+                  }
+                  return super.mouseClicked(event, doubleClick);
+              }
+          }
+          EOF
+
           cat > src/main/java/dev/nova/Module.java <<'EOF'
           package dev.nova;
 
-          import net.minecraft.client.KeyMapping;
           import net.minecraft.client.Minecraft;
 
           public abstract class Module {
               public final String name;
-              public final int defaultKey;
-              public KeyMapping key;
+              public final Category category;
               private boolean enabled;
 
-              protected Module(String name, int defaultKey) {
+              protected Module(String name, Category category) {
                   this.name = name;
-                  this.defaultKey = defaultKey;
+                  this.category = category;
               }
 
               public boolean isEnabled() {
@@ -154,6 +269,7 @@ jobs:
           package dev.nova;
 
           import com.mojang.blaze3d.platform.InputConstants;
+          import dev.nova.gui.ClickGui;
           import dev.nova.modules.Fly;
           import dev.nova.modules.Fullbright;
           import dev.nova.modules.Sprint;
@@ -161,31 +277,39 @@ jobs:
           import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
           import net.minecraft.client.KeyMapping;
           import net.minecraft.client.Minecraft;
-          import net.minecraft.network.chat.Component;
           import net.minecraft.resources.Identifier;
+          import org.lwjgl.glfw.GLFW;
 
+          import java.util.ArrayList;
           import java.util.List;
 
           public class ModuleManager {
               public final List<Module> modules = List.of(new Sprint(), new Fly(), new Fullbright());
+              private KeyMapping openGui;
+
+              public List<Module> inCategory(Category c) {
+                  List<Module> out = new ArrayList<>();
+                  for (Module m : modules) {
+                      if (m.category == c) out.add(m);
+                  }
+                  return out;
+              }
 
               public void init() {
                   KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("nova", "main"));
-                  for (Module m : modules) {
-                      m.key = KeyMappingHelper.registerKeyMapping(
-                          new KeyMapping("key.nova." + m.name.toLowerCase(), InputConstants.Type.KEYSYM, m.defaultKey, category));
-                  }
+                  openGui = KeyMappingHelper.registerKeyMapping(
+                      new KeyMapping("key.nova.gui", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, category));
                   ClientTickEvents.END_CLIENT_TICK.register(this::tick);
               }
 
               private void tick(Minecraft mc) {
                   if (mc.player == null) return;
-                  for (Module m : modules) {
-                      while (m.key.consumeClick()) {
-                          m.toggle(mc);
-                          mc.gui.hud.setOverlayMessage(
-                              Component.literal(m.name + (m.isEnabled() ? " ON" : " OFF")), false);
+                  while (openGui.consumeClick()) {
+                      if (mc.gui.screen() == null) {
+                          mc.gui.setScreen(new ClickGui());
                       }
+                  }
+                  for (Module m : modules) {
                       if (m.isEnabled()) m.onTick(mc);
                   }
               }
@@ -195,13 +319,13 @@ jobs:
           cat > src/main/java/dev/nova/modules/Sprint.java <<'EOF'
           package dev.nova.modules;
 
+          import dev.nova.Category;
           import dev.nova.Module;
           import net.minecraft.client.Minecraft;
-          import org.lwjgl.glfw.GLFW;
 
           public class Sprint extends Module {
               public Sprint() {
-                  super("Sprint", GLFW.GLFW_KEY_G);
+                  super("Sprint", Category.MOVEMENT);
               }
 
               @Override
@@ -216,13 +340,13 @@ jobs:
           cat > src/main/java/dev/nova/modules/Fly.java <<'EOF'
           package dev.nova.modules;
 
+          import dev.nova.Category;
           import dev.nova.Module;
           import net.minecraft.client.Minecraft;
-          import org.lwjgl.glfw.GLFW;
 
           public class Fly extends Module {
               public Fly() {
-                  super("Fly", GLFW.GLFW_KEY_H);
+                  super("Fly", Category.MOVEMENT);
               }
 
               @Override
@@ -232,6 +356,7 @@ jobs:
 
               @Override
               public void onDisable(Minecraft mc) {
+                  if (mc.player == null) return;
                   if (!mc.player.isCreative() && !mc.player.isSpectator()) {
                       mc.player.getAbilities().mayfly = false;
                       mc.player.getAbilities().flying = false;
@@ -243,15 +368,15 @@ jobs:
           cat > src/main/java/dev/nova/modules/Fullbright.java <<'EOF'
           package dev.nova.modules;
 
+          import dev.nova.Category;
           import dev.nova.Module;
           import net.minecraft.client.Minecraft;
           import net.minecraft.world.effect.MobEffectInstance;
           import net.minecraft.world.effect.MobEffects;
-          import org.lwjgl.glfw.GLFW;
 
           public class Fullbright extends Module {
               public Fullbright() {
-                  super("Fullbright", GLFW.GLFW_KEY_J);
+                  super("Fullbright", Category.RENDER);
               }
 
               @Override
@@ -261,6 +386,7 @@ jobs:
 
               @Override
               public void onDisable(Minecraft mc) {
+                  if (mc.player == null) return;
                   mc.player.removeEffect(MobEffects.NIGHT_VISION);
               }
           }
