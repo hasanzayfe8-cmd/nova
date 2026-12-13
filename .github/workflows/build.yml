@@ -183,8 +183,8 @@ jobs:
                   for (Module m : modules) {
                       while (m.key.consumeClick()) {
                           m.toggle(mc);
-                          mc.player.displayClientMessage(
-                              Component.literal(m.name + (m.isEnabled() ? " ON" : " OFF")), true);
+                          mc.gui.setOverlayMessage(
+                              Component.literal(m.name + (m.isEnabled() ? " ON" : " OFF")), false);
                       }
                       if (m.isEnabled()) m.onTick(mc);
                   }
